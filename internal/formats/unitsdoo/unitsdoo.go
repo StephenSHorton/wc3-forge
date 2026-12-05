@@ -40,6 +40,22 @@ type File struct {
 // Entity is one placed unit OR item. The .doo format stores both in the same
 // stream with the same layout; the TypeID's presence in the unit-table vs
 // item-table SLK is what disambiguates at the consumer level.
+// V13Extras are the fields war3mapUnits.doo version 13 (WC3 2.0) adds to
+// each entity, in wire order (HiveWE src/base/units.ixx): group_id after
+// the skin id, then roll, pitch and a list of attached lights after the
+// creation number.
+type V13Extras struct {
+	GroupID uint32
+	Roll    float32
+	Pitch   float32
+	Lights  []Light
+}
+
+// Light is one v13 light, kept as its raw 40 bytes: index u32,
+// is_shadow_casting u32, color rgba, then six f32s (intensity, shadow
+// start, shadow end, quadratic falloff, linear falloff, damping).
+type Light [40]byte
+
 type Entity struct {
 	TypeID    string     // FourCC, exactly 4 ASCII bytes
 	Variation uint32     // model variation index
@@ -97,6 +113,9 @@ type Entity struct {
 	CustomColor    int32  // override player color, -1 = use player slot color
 	WaygateRegion  int32  // destination region id for waygates, -1 = none
 	CreationNumber uint32 // stable HiveWE-assigned identity; survives save round-trip
+
+	// V13 holds the WC3 2.0 (version 13) per-entity fields. Zero below v13.
+	V13 V13Extras
 
 	// --- Round-trip preservation (unexported, set by Parse) ---
 	//
@@ -210,7 +229,7 @@ func Parse(data []byte) (*File, error) {
 	entityStart := r.pos
 	for _, withSkin := range chooseSkinIDPresence(f.SubVersion) {
 		r.pos = entityStart
-		entities, perr := parseEntities(r, f.SubVersion, count, withSkin)
+		entities, perr := parseEntities(r, f.Version, f.SubVersion, count, withSkin)
 		if perr != nil {
 			continue
 		}
@@ -232,7 +251,7 @@ func Parse(data []byte) (*File, error) {
 	// files), rather than a generic "no interpretation worked".
 	r.pos = entityStart
 	def := f.SubVersion >= 11
-	if entities, perr := parseEntities(r, f.SubVersion, count, def); perr != nil {
+	if entities, perr := parseEntities(r, f.Version, f.SubVersion, count, def); perr != nil {
 		return nil, perr
 	} else {
 		f.Entities = entities
@@ -269,7 +288,7 @@ func chooseSkinIDPresence(subversion uint32) []bool {
 // which is strictly more robust (it can't drift mid-file). parseEntities
 // returns the parsed entities or the first error encountered; the caller
 // decides which policy "wins" by checking that r consumed the whole buffer.
-func parseEntities(r *reader, subversion uint32, count uint32, withSkin bool) ([]Entity, error) {
+func parseEntities(r *reader, version, subversion uint32, count uint32, withSkin bool) ([]Entity, error) {
 	// Bound the entity count against the bytes actually remaining before
 	// preallocating. Even though Parse already caps count at maxEntities (1M),
 	// a small truncated/fuzzed file declaring a near-cap count would still make
@@ -280,7 +299,7 @@ func parseEntities(r *reader, subversion uint32, count uint32, withSkin bool) ([
 	}
 	entities := make([]Entity, 0, count)
 	for i := uint32(0); i < count; i++ {
-		e, err := readEntity(r, subversion, withSkin)
+		e, err := readEntity(r, version, subversion, withSkin)
 		if err != nil {
 			return nil, fmt.Errorf("entity %d: %w", i, err)
 		}
@@ -295,7 +314,7 @@ func parseEntities(r *reader, subversion uint32, count uint32, withSkin bool) ([
 // scale vector, when false it does not. The decision is uniform across a file —
 // Parse picks whichever policy makes every entity parse and consumes the record
 // stream exactly.
-func readEntity(r *reader, subversion uint32, readSkinID bool) (Entity, error) {
+func readEntity(r *reader, version, subversion uint32, readSkinID bool) (Entity, error) {
 	var e Entity
 	var err error
 	e.parsed = true
@@ -361,6 +380,12 @@ func readEntity(r *reader, subversion uint32, readSkinID bool) (Entity, error) {
 			return e, fmt.Errorf("skin_id: %w", err)
 		}
 		e.skinIDPresent = true
+	}
+
+	if version >= 13 {
+		if e.V13.GroupID, err = r.readU32(); err != nil {
+			return e, fmt.Errorf("group_id: %w", err)
+		}
 	}
 
 	if e.Flags, err = r.readU8(); err != nil {
@@ -566,6 +591,32 @@ func readEntity(r *reader, subversion uint32, readSkinID bool) (Entity, error) {
 	}
 	if e.CreationNumber, err = r.readU32(); err != nil {
 		return e, fmt.Errorf("creation_number: %w", err)
+	}
+
+	if version >= 13 {
+		if e.V13.Roll, err = r.readF32(); err != nil {
+			return e, fmt.Errorf("roll: %w", err)
+		}
+		if e.V13.Pitch, err = r.readF32(); err != nil {
+			return e, fmt.Errorf("pitch: %w", err)
+		}
+		n, err := r.readU32()
+		if err != nil {
+			return e, fmt.Errorf("light_count: %w", err)
+		}
+		const maxLights = 256
+		if n > maxLights {
+			return e, fmt.Errorf("light_count %d exceeds sanity cap %d (likely misalignment)", n, maxLights)
+		}
+		for i := uint32(0); i < n; i++ {
+			b, err := r.readBytes(len(Light{}))
+			if err != nil {
+				return e, fmt.Errorf("light[%d]: %w", i, err)
+			}
+			var l Light
+			copy(l[:], b)
+			e.V13.Lights = append(e.V13.Lights, l)
+		}
 	}
 
 	return e, nil

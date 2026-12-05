@@ -55,6 +55,23 @@ type File struct {
 // destructible (gate, crate, mine entrance). The format does not distinguish
 // the two at the wire level; callers classify by looking the TypeID up in
 // doodads.slk (decorative) vs destructibles.slk (destructible).
+// V13Extras are the fields war3map.doo version 13 (WC3 2.0) adds to each
+// doodad, in wire order (HiveWE src/base/doodads.ixx): group_id after the
+// skin id, an unknown word after the item drop sets, then roll, pitch and
+// a list of attached lights after the creation number.
+type V13Extras struct {
+	GroupID uint32
+	Unknown uint32
+	Roll    float32
+	Pitch   float32
+	Lights  []Light
+}
+
+// Light is one v13 doodad/unit light, kept as its raw 40 bytes: index u32,
+// is_shadow_casting u32, color rgba, then six f32s (intensity, shadow
+// start, shadow end, quadratic falloff, linear falloff, damping).
+type Light [40]byte
+
 type Doodad struct {
 	TypeID    string     // FourCC, exactly 4 ASCII bytes. May be a random-set ID (e.g. "YOtf") rather than a real doodad — preserved verbatim.
 	Variation uint32     // model variation index
@@ -95,6 +112,9 @@ type Doodad struct {
 	ItemDrops []ItemDrop
 
 	CreationNumber uint32 // stable HiveWE-assigned identity; survives save round-trip
+
+	// V13 holds the WC3 2.0 (version 13) per-doodad fields. Zero below v13.
+	V13 V13Extras
 
 	// --- Round-trip preservation (unexported, set by Parse) ---
 	//
@@ -279,6 +299,12 @@ func readDoodad(r *reader, version uint32) (Doodad, error) {
 		d.skinIDPresent = true
 	}
 
+	if version >= 13 {
+		if d.V13.GroupID, err = r.readU32(); err != nil {
+			return d, fmt.Errorf("group_id: %w", err)
+		}
+	}
+
 	if d.Flags, err = r.readU8(); err != nil {
 		return d, fmt.Errorf("flags: %w", err)
 	}
@@ -342,8 +368,40 @@ func readDoodad(r *reader, version uint32) (Doodad, error) {
 		d.MapItemTable = -1
 	}
 
+	if version >= 13 {
+		if d.V13.Unknown, err = r.readU32(); err != nil {
+			return d, fmt.Errorf("v13 unknown: %w", err)
+		}
+	}
+
 	if d.CreationNumber, err = r.readU32(); err != nil {
 		return d, fmt.Errorf("creation_number: %w", err)
+	}
+
+	if version >= 13 {
+		if d.V13.Roll, err = r.readF32(); err != nil {
+			return d, fmt.Errorf("roll: %w", err)
+		}
+		if d.V13.Pitch, err = r.readF32(); err != nil {
+			return d, fmt.Errorf("pitch: %w", err)
+		}
+		n, err := r.readU32()
+		if err != nil {
+			return d, fmt.Errorf("light_count: %w", err)
+		}
+		const maxLights = 256
+		if n > maxLights {
+			return d, fmt.Errorf("light_count %d exceeds sanity cap %d (likely misalignment)", n, maxLights)
+		}
+		for i := uint32(0); i < n; i++ {
+			b, err := r.readBytes(len(Light{}))
+			if err != nil {
+				return d, fmt.Errorf("light[%d]: %w", i, err)
+			}
+			var l Light
+			copy(l[:], b)
+			d.V13.Lights = append(d.V13.Lights, l)
+		}
 	}
 
 	return d, nil

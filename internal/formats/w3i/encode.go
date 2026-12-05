@@ -98,6 +98,9 @@ func Encode(info *Info) ([]byte, error) {
 	switch {
 	case v >= FileVersionTFT:
 		w.writeI32(info.LoadingScreen.Number)
+		if v >= FileVersionRefV39 {
+			w.writeU32(info.LoadingScreen.Source)
+		}
 		w.writeCStr(info.LoadingScreen.Model)
 		w.writeCStr(info.LoadingScreen.Text)
 		w.writeCStr(info.LoadingScreen.Title)
@@ -113,6 +116,11 @@ func Encode(info *Info) ([]byte, error) {
 		w.writeF32(info.Fog.Density)
 		w.writeColor(info.Fog.Color)
 		w.writeI32(info.WeatherID)
+		if v >= FileVersionRefV39 {
+			for _, x := range info.V39.Fog {
+				w.writeU32(x)
+			}
+		}
 		w.writeCStr(info.CustomSoundEnv)
 		w.writeU8(info.CustomLightTileset)
 		w.writeColor(info.WaterColor)
@@ -132,6 +140,11 @@ func Encode(info *Info) ([]byte, error) {
 			w.writeU32(info.CamDistance.Max)
 			if v >= FileVersionRefV33 {
 				w.writeU32(info.CamDistance.Min)
+				if v >= FileVersionRefV39 {
+					for _, x := range info.V39.Water {
+						w.writeU32(x)
+					}
+				}
 			}
 		}
 	case v == FileVersionTFTEarly: // v18
@@ -163,6 +176,9 @@ func Encode(info *Info) ([]byte, error) {
 		// Parse subtracts 1 from the wire value; reverse here.
 		w.writeI32(int32(p.Type) + 1)
 		w.writeI32(int32(p.Race))
+		if v >= FileVersionRefV39 {
+			w.writeU32(p.HUDSkin)
+		}
 		w.writeI32(p.FixedStartPosition)
 		w.writeCStr(p.Name)
 		w.writeVec2(p.StartingPosition)

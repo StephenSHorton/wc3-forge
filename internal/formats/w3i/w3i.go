@@ -45,6 +45,7 @@ const (
 	FileVersionRefV31   = 31 // Reforged: adds enemy priorities + supported_modes / game_data_version
 	FileVersionRefV32   = 32 // Reforged: adds default + max cam distance
 	FileVersionRefV33   = 33 // Reforged: adds min cam distance
+	FileVersionRefV39   = 39 // WC3 2.0: loading-screen source, linear fog, water look, per-player HUD skin
 )
 
 // PlayerType mirrors HiveWE's enum (offset by -1 on the wire — see Parse).
@@ -155,6 +156,7 @@ func decodeFlags(raw uint32) Flags {
 // v15 has only an unknown 1-byte index and strings.
 type LoadingScreen struct {
 	Number   int32
+	Source   uint32 // v39+
 	Model    string // empty when version < 25
 	Text     string
 	Title    string
@@ -173,11 +175,11 @@ type Prologue struct {
 
 // Fog parameters for the map. Present from v25 onward; zero-valued otherwise.
 type Fog struct {
-	Style      int32
-	StartZ     float32
-	EndZ       float32
-	Density    float32
-	Color      Color
+	Style   int32
+	StartZ  float32
+	EndZ    float32
+	Density float32
+	Color   Color
 }
 
 // CamDistance bundles default/max/min camera distance. Only Default+Max are
@@ -190,26 +192,27 @@ type CamDistance struct {
 
 // Player is one of the slots defined in the editor's Player Properties dialog.
 type Player struct {
-	InternalNumber       int32
-	Type                 PlayerType
-	Race                 PlayerRace
-	FixedStartPosition   int32
-	Name                 string
-	StartingPosition     Vec2
-	AllyLowPriorities    uint32
-	AllyHighPriorities   uint32
-	EnemyLowPriorities   uint32 // v31+
-	EnemyHighPriorities  uint32 // v31+
+	InternalNumber      int32
+	Type                PlayerType
+	Race                PlayerRace
+	FixedStartPosition  int32
+	Name                string
+	StartingPosition    Vec2
+	AllyLowPriorities   uint32
+	AllyHighPriorities  uint32
+	EnemyLowPriorities  uint32 // v31+
+	EnemyHighPriorities uint32 // v31+
+	HUDSkin             uint32 // v39+
 }
 
 // ForceFlags decodes the per-force flags word.
 type ForceFlags struct {
-	Raw                       uint32
-	Allied                    bool // 0b0000_0001
-	AlliedVictory             bool // 0b0000_0010
-	ShareVision               bool // 0b0000_1000 (yes — bit 2 is intentionally skipped per HiveWE)
-	ShareUnitControl          bool // 0b0001_0000
-	ShareAdvancedUnitControl  bool // 0b0010_0000
+	Raw                      uint32
+	Allied                   bool // 0b0000_0001
+	AlliedVictory            bool // 0b0000_0010
+	ShareVision              bool // 0b0000_1000 (yes — bit 2 is intentionally skipped per HiveWE)
+	ShareUnitControl         bool // 0b0001_0000
+	ShareAdvancedUnitControl bool // 0b0010_0000
 }
 
 // Force is a player team / force entry.
@@ -269,23 +272,31 @@ type RandomItemTable struct {
 	ItemSets       []RandomItemSet
 }
 
+// V39Extras are the fields file_version 39 inserts: six fog words after
+// the weather id and ten water words after the min cam distance. Several
+// are unnamed upstream; they round-trip as raw words.
+type V39Extras struct {
+	Fog   [6]uint32  // unknown, linear start (f32 bits), linear end, max opacity, unknown, unknown
+	Water [10]uint32 // min/max opacity, reflectivity, emissivity, edge softness, wave displacement, normal strength, tint, env reflectivity, unknown
+}
+
 // Info is the fully-decoded contents of a war3map.w3i file. Fields not
 // applicable to the file's version are zero-valued; the FileVersion field
 // indicates which subset is meaningful.
 type Info struct {
-	FileVersion      int32
-	MapVersion       int32 // v18+
-	EditorVersion    int32 // v18+
-	GameVersion      [4]int32 // major, minor, patch, build — v28+
+	FileVersion   int32
+	MapVersion    int32    // v18+
+	EditorVersion int32    // v18+
+	GameVersion   [4]int32 // major, minor, patch, build — v28+
 
 	Name             string
 	Author           string
 	Description      string
 	SuggestedPlayers string
 
-	CameraLeftBottom Vec2
-	CameraRightTop   Vec2
-	CameraLeftTop    Vec2
+	CameraLeftBottom  Vec2
+	CameraRightTop    Vec2
+	CameraLeftTop     Vec2
 	CameraRightBottom Vec2
 	CameraComplements IVec4 // unplayable-border tile counts (left, right, bottom, top)
 
@@ -313,6 +324,10 @@ type Info struct {
 	SupportedModes  uint32 // v31+
 	GameDataVersion uint32 // v31+
 	CamDistance     CamDistance
+
+	// V39 holds the WC3 2.0 (file_version 39) fog + water fields, in wire
+	// order (HiveWE map_info.ixx). Zero for older versions.
+	V39 V39Extras
 
 	Players []Player
 	Forces  []Force
@@ -645,6 +660,11 @@ func Parse(data []byte) (*Info, error) {
 		if info.LoadingScreen.Number, err = r.i32(); err != nil {
 			return nil, err
 		}
+		if version >= FileVersionRefV39 {
+			if info.LoadingScreen.Source, err = r.u32(); err != nil {
+				return nil, err
+			}
+		}
 		if info.LoadingScreen.Model, err = r.cstr(); err != nil {
 			return nil, err
 		}
@@ -690,6 +710,13 @@ func Parse(data []byte) (*Info, error) {
 		if info.WeatherID, err = r.i32(); err != nil {
 			return nil, err
 		}
+		if version >= FileVersionRefV39 {
+			for i := range info.V39.Fog {
+				if info.V39.Fog[i], err = r.u32(); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if info.CustomSoundEnv, err = r.cstr(); err != nil {
 			return nil, err
 		}
@@ -724,6 +751,13 @@ func Parse(data []byte) (*Info, error) {
 			if version >= FileVersionRefV33 {
 				if info.CamDistance.Min, err = r.u32(); err != nil {
 					return nil, err
+				}
+				if version >= FileVersionRefV39 {
+					for i := range info.V39.Water {
+						if info.V39.Water[i], err = r.u32(); err != nil {
+							return nil, err
+						}
+					}
 				}
 			}
 		}
@@ -804,6 +838,11 @@ func Parse(data []byte) (*Info, error) {
 			return nil, err
 		}
 		p.Race = PlayerRace(race)
+		if version >= FileVersionRefV39 {
+			if p.HUDSkin, err = r.u32(); err != nil {
+				return nil, err
+			}
+		}
 		if p.FixedStartPosition, err = r.i32(); err != nil {
 			return nil, err
 		}

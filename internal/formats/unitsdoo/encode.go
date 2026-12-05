@@ -54,7 +54,7 @@ func Encode(f *File) ([]byte, error) {
 	// to every entity below. See fileSkinIDPolicy.
 	emitSkin := fileSkinIDPolicy(f)
 	for i, e := range f.Entities {
-		if err := writeEntity(w, &e, f.SubVersion, emitSkin); err != nil {
+		if err := writeEntity(w, &e, f.Version, f.SubVersion, emitSkin); err != nil {
 			return nil, fmt.Errorf("entity %d: %w", i, err)
 		}
 	}
@@ -90,7 +90,7 @@ func fileSkinIDPolicy(f *File) bool {
 	return f.SubVersion >= 11
 }
 
-func writeEntity(w *writer, e *Entity, subversion uint32, emitSkinID bool) error {
+func writeEntity(w *writer, e *Entity, version, subversion uint32, emitSkinID bool) error {
 	// type_id: 4 bytes, exactly.
 	if len(e.TypeID) != 4 {
 		return fmt.Errorf("type_id %q must be exactly 4 bytes", e.TypeID)
@@ -132,6 +132,9 @@ func writeEntity(w *writer, e *Entity, subversion uint32, emitSkinID bool) error
 		w.writeBytes([]byte(e.SkinID))
 	}
 
+	if version >= 13 {
+		w.writeU32(e.V13.GroupID)
+	}
 	w.writeU8(e.Flags)
 	w.writeU32(e.Player)
 	w.writeU8(e.UnknownByte1)
@@ -238,6 +241,14 @@ func writeEntity(w *writer, e *Entity, subversion uint32, emitSkinID bool) error
 	w.writeU32(uint32(e.CustomColor))
 	w.writeU32(uint32(e.WaygateRegion))
 	w.writeU32(e.CreationNumber)
+	if version >= 13 {
+		w.writeF32(e.V13.Roll)
+		w.writeF32(e.V13.Pitch)
+		w.writeU32(uint32(len(e.V13.Lights)))
+		for i := range e.V13.Lights {
+			w.writeBytes(e.V13.Lights[i][:])
+		}
+	}
 	return nil
 }
 

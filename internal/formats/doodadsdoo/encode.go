@@ -93,6 +93,10 @@ func writeDoodad(w *writer, d *Doodad, version uint32) error {
 		w.writeBytes([]byte(d.SkinID))
 	}
 
+	if version >= 13 {
+		w.writeU32(d.V13.GroupID)
+	}
+
 	w.writeU8(d.Flags)
 	w.writeU8(d.Life)
 
@@ -134,7 +138,20 @@ func writeDoodad(w *writer, d *Doodad, version uint32) error {
 		}
 	}
 
+	if version >= 13 {
+		w.writeU32(d.V13.Unknown)
+	}
+
 	w.writeU32(d.CreationNumber)
+
+	if version >= 13 {
+		w.writeF32(d.V13.Roll)
+		w.writeF32(d.V13.Pitch)
+		w.writeU32(uint32(len(d.V13.Lights)))
+		for i := range d.V13.Lights {
+			w.writeBytes(d.V13.Lights[i][:])
+		}
+	}
 	return nil
 }
 
